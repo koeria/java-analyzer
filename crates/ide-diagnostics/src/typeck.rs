@@ -3592,11 +3592,43 @@ fn erased_param_key(db: &dyn Db, param: &Ty, subst: &Subst) -> Option<String> {
     let ty = param.subst(subst);
     let mentions_class_param =
         ty.mentions_params_where(&|p| matches!(p.owner, GenericOwner::Class(_)));
-    let erased = ty.erasure(db);
+    let erased = erase_with_bound_subst(db, &ty, subst, 0);
     if mentions_class_param || ty.contains_unknown() || erased.contains_unknown() {
         return None;
     }
     Some(erased.display_qualified(db))
+}
+
+/// 类型擦除，但类型变量的上界先按 `subst` 代换再递归擦除（和 [`Ty::erasure`] 的区别只在
+/// 类型变量的处理）。
+///
+/// javac 的擦除发生在按父类型的类型实参代换之后：`interface I<T> { <O extends T> O m(O); }`
+/// 里，`m` 的形参在 `I<String>` 中擦除成 `String`，不是 `O` 的上界 `T` 的擦除 `Object`。
+/// 直接用 [`Ty::erasure`] 会让这样的泛型方法形参和覆写它的方法（形参是具体类型，或上界
+/// 不再提到类类型参数的泛型方法）对不上，把已实现的抽象方法误报成缺少实现
+/// （Spring Security 的 `ObjectPostProcessor.postProcess` 是典型例子）。
+fn erase_with_bound_subst(db: &dyn Db, ty: &Ty, subst: &Subst, depth: u32) -> Ty {
+    // `<T extends U, U extends T>` 这类非法的循环上界
+    if depth > 16 {
+        return Ty::Unknown;
+    }
+    match ty {
+        Ty::TypeParam(id) => match type_param_bounds(db, *id).first() {
+            Some(bound) => {
+                erase_with_bound_subst(db, &bound.clone().subst(subst), subst, depth + 1)
+            }
+            None => Ty::object(db),
+        },
+        Ty::Array(element) => Ty::array(erase_with_bound_subst(db, element, subst, depth + 1)),
+        Ty::Wildcard(_) => {
+            erase_with_bound_subst(db, &ty.upper_bound(db).subst(subst), subst, depth + 1)
+        }
+        Ty::Intersection(list) => list.first().map_or(Ty::Unknown, |first| {
+            erase_with_bound_subst(db, first, subst, depth + 1)
+        }),
+        Ty::Class(id, _) => Ty::class(*id),
+        other => other.clone(),
+    }
 }
 
 fn param_keys_match(a: &[Option<String>], b: &[Option<String>]) -> bool {

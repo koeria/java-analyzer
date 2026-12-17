@@ -12148,6 +12148,47 @@ class Main {
         assert!(errors.is_empty(), "{errors:#?}");
     }
 
+    /// 泛型方法的覆写按代换后的擦除比较（#10807）：`interface I<T> { <O extends T> O m(O); }`
+    /// 的方法在 `I<Filter>` 中形参擦除成 `Filter`（不是上界 `T` 的擦除 `Object`），匿名类和
+    /// 具名类用 `<O extends Filter> O m(O)` 实现时都不报 missing-implementation（javac 接受）。
+    #[test]
+    fn no_missing_implementation_for_generic_method_bound_by_class_param() {
+        let errors = errors_in_all_files(
+            r#"
+//- /app/Post.java
+package app;
+
+interface Post<T> {
+    <O extends T> O post(O object);
+}
+
+class Filter {
+    void setPublisher() {}
+}
+
+class Main {
+    Post<Filter> anonymous() {
+        return new Post<Filter>() {
+            @Override
+            public <O extends Filter> O post(O filter) {
+                filter.setPublisher();
+                return filter;
+            }
+        };
+    }
+}
+
+class Named implements Post<Filter> {
+    @Override
+    public <O extends Filter> O post(O filter) {
+        return filter;
+    }
+}
+"#,
+        );
+        assert!(errors.is_empty(), "{errors:#?}");
+    }
+
     /// 默认方法冲突（#262，JLS §8.4.8.4 / §9.4.1.3）：两个不相关的默认方法，
     /// 或者默认方法和抽象方法同时继承。类自己覆写、父类提供具体方法、接口重新声明
     /// 默认方法、同一个默认方法只经由一条路径继承时不报。
